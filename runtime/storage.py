@@ -32,10 +32,19 @@ def initialize(conn):
     known = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_metadata'"
     ).fetchone()
-    if known and not migrations and conn.execute(
-        "SELECT 1 FROM service_metadata WHERE name='schema:domain'"
-    ).fetchone():
-        return
+    if known:
+        # Warm stores already applied every migration: skip the per-connection
+        # initialization write transaction so command dispatch stays lean.
+        applied = {row[0] for row in conn.execute("SELECT name FROM service_metadata")}
+        runtime_ready = conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
+            "('service_events','service_attestations','service_replies')"
+        ).fetchone()[0] == 3
+        domain_keys = [(f"schema:{path.name}", path) for path in migrations]
+        if schema.is_file():
+            domain_keys.insert(0, ("schema:domain", schema))
+        if runtime_ready and all(key in applied for key, _ in domain_keys):
+            return
     conn.execute("BEGIN IMMEDIATE")
     try:
         for sql in statements(BASE / "runtime" / "schema.sql"):
